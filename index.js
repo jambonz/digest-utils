@@ -4,6 +4,8 @@ const qs = require('qs');
 const crypto = require('crypto');
 const { decrypt } = require('./utils');
 const toBase64 = (str) => Buffer.from(str || '', 'utf8').toString('base64');
+// fits slow webhooks yet fails while a held new call can still be routed
+const DEFAULT_AUTH_HOOK_TIMEOUT_MS = 20000;
 
 function basicAuth(username, password) {
   if (!username || !password) return {};
@@ -104,10 +106,12 @@ async function httpAuthenticate(logger, data, url, hook_method, secret, username
       ...(secret && generateSigHeader(body || 'null', secret)),
       ...(process.env.JAMBONES_HTTP_USER_AGENT_HEADER && {'user-agent' : process.env.JAMBONES_HTTP_USER_AGENT_HEADER}),
     };
+    const timeoutMs = parseInt(process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS, 10) || DEFAULT_AUTH_HOOK_TIMEOUT_MS;
     const response = await fetch(uri, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : undefined
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs)
     });
 
     if (response.status !== 200) {
@@ -134,6 +138,9 @@ async function httpAuthenticate(logger, data, url, hook_method, secret, username
     }
     else if (err.cause && err.cause.code === 'ENOTFOUND') {
       opts = { ...opts, alert_type: AlertType.WEBHOOK_CONNECTION_FAILURE, url: err.hook || url };
+    }
+    else if (err.name === 'TimeoutError') {
+      opts = { ...opts, alert_type: AlertType.WEBHOOK_CONNECTION_FAILURE, url: url };
     }
     else if (err instanceof TypeError) {
       opts = { ...opts, alert_type: AlertType.WEBHOOK_CONNECTION_FAILURE, url: url };
