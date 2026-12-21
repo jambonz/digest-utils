@@ -19,7 +19,7 @@ const authHeader = (username, password) => {
   return `Digest username="${username}", realm="${realm}", nonce="${nonce}", uri="${uri}", response="${response}", algorithm=MD5`;
 };
 
-function run({username, password, clients, hook, hookStatus = 500}) {
+function run({username, password, clients, hook, hookStatus = 500, hookDelay = 0}) {
   const calls = {hook: 0};
   const logs = [];
   const logger = {
@@ -27,8 +27,15 @@ function run({username, password, clients, hook, hookStatus = 500}) {
     info: (...a) => logs.push(a),
     error: (...a) => logs.push(a)
   };
-  global.fetch = async() => {
+  const alerts = [];
+  global.fetch = async(url, {signal} = {}) => {
     calls.hook++;
+    if (hookDelay) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, hookDelay);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); });
+      });
+    }
     return hookStatus === 200 ?
       {status: 200, json: async() => ({status: 'ok'})} :
       {status: hookStatus, statusText: 'Server Error'};
@@ -47,13 +54,13 @@ function run({username, password, clients, hook, hookStatus = 500}) {
     srf: {locals: {
       stats: {histogram() {}},
       AlertType: {WEBHOOK_STATUS_FAILURE: 'x', WEBHOOK_CONNECTION_FAILURE: 'y'},
-      writeAlerts: async() => {},
+      writeAlerts: async(opts) => alerts.push(opts),
       dbHelpers: {lookupClientByAccountAndUsername: async(acct, user) => clients(user)}
     }}
   };
   return new Promise((resolve) => {
-    const res = {send: (status) => resolve({status, calls, logs, req})};
-    digestChallenge(req, res, () => resolve({status: 'next', calls, logs, req}));
+    const res = {send: (status) => resolve({status, calls, logs, req, alerts})};
+    digestChallenge(req, res, () => resolve({status: 'next', calls, logs, req, alerts}));
   });
 }
 
@@ -100,4 +107,23 @@ test('webhook failure is logged with the real error, not "{}"', async(t) => {
   t.ok(line, 'logged with a message');
   t.ok(line[0].err instanceof Error && /auth callback/.test(line[0].err.message), 'err object carried');
   t.equal(line[0].statusCode, 500);
+});
+
+test('a webhook that never answers fails at the timeout instead of hanging', async(t) => {
+  process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS = '100';
+  const start = Date.now();
+  const r = await run({username: 'phone-1', password: 'x', clients: () => [], hook: true, hookStatus: 200, hookDelay: 5000});
+  const elapsed = Date.now() - start;
+  delete process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS;
+  t.equal(r.status, 500, 'rejected with 500');
+  t.ok(elapsed < 1000, `gave up after ${elapsed}ms`);
+  t.equal(r.alerts.length, 1, 'alert written');
+  t.equal(r.alerts[0].alert_type, 'y', 'as a connection failure');
+});
+
+test('a webhook that answers within the timeout still authenticates', async(t) => {
+  process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS = '1000';
+  const r = await run({username: 'phone-1', password: 'x', clients: () => [], hook: true, hookStatus: 200, hookDelay: 50});
+  delete process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS;
+  t.equal(r.status, 'next');
 });
