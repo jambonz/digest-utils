@@ -64,6 +64,12 @@ function run({username, password, clients, hook, hookStatus = 500, hookDelay = 0
   });
 }
 
+/* a password stored by an api-server that writes key ids */
+const kidOf = (secret) => crypto.createHash('sha256').update(`jambonz-kid:${secret}`).digest('hex').substring(0, 8);
+const withKid = (encrypted, kid) => JSON.stringify({...JSON.parse(encrypted), kid});
+const clientStoredWith = (kid) => (user) => (user === 'st-1' ?
+  [{client_sid: 'c1', account_sid: 'acct', username: 'st-1', password: withKid(encrypt('pw'), kid), is_active: 1}] : []);
+
 const studioClient = (user) => (user === 'st-1' ?
   [{client_sid: 'c1', account_sid: 'acct', username: 'st-1', password: encrypt('pw'), is_active: 1}] : []);
 
@@ -127,3 +133,21 @@ test('a webhook that answers within the timeout still authenticates', async(t) =
   delete process.env.JAMBONES_AUTH_HOOK_TIMEOUT_MS;
   t.equal(r.status, 'next');
 });
+
+
+test('a client password stored with a key id authenticates', async(t) => {
+  const r = await run({username: 'st-1', password: 'pw', clients: clientStoredWith(kidOf('test-secret'))});
+  t.equal(r.status, 'next', 'authenticated');
+  t.equal(digestChallenge.keyIds().primary, kidOf('test-secret'), 'keyIds reports the key in use');
+});
+
+test('a client password of a key this process does not hold is refused, and the log names the key', async(t) => {
+  const r = await run({username: 'st-1', password: 'pw', clients: clientStoredWith('0badc0de')});
+  t.equal(r.status, 403, 'refused');
+  const line = r.logs.find((a) => a[1] === 'Error checking clients table');
+  t.ok(line, 'logged');
+  t.equal(line[0].username, 'st-1', 'with the username');
+  t.ok(/encrypted with key 0badc0de, which this process does not hold/.test(line[0].err.message), 'and the key id');
+});
+
+require('./keys');
