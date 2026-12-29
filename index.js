@@ -351,3 +351,5 @@ const digestChallenge = async(req, res, next) => {
 module.exports = digestChallenge;
 // exposed so tests build challenge responses with the same (RFC-mandated MD5) digest code
 module.exports.calculateResponse = calculateResponse;
+// the ids of the encryption keys this process can read client passwords with, for the application to log at startup
+module.exports.keyIds = require('./utils').keyIds;
